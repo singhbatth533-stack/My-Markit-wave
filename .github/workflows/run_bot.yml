@@ -1,0 +1,23 @@
+name: Pro Trader AI Auto-Run
+on:
+  schedule:
+    - cron: '0 3 * * 1-5'    # 8:30 AM IST (Mon-Fri Pre-Market)
+    - cron: '0 7 * * 1-5'    # 12:30 PM IST (Mid-Market News)
+    - cron: '0 14 * * 1-5'   # 7:30 PM IST (FII/DII & Closing Report)
+  workflow_dispatch:
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python trader_bot.py
+        
