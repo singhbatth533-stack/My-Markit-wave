@@ -1,4 +1,6 @@
 import os
+import re
+import html
 import requests
 import feedparser
 from datetime import datetime
@@ -69,10 +71,20 @@ def fetch_nse_fii_dii():
         return f"NSE FII/DII live fetch delayed: {e}"
     return "Data unavailable"
 
+def clean_for_telegram_html(text):
+    # Escape HTML special characters first
+    text = html.escape(text)
+    # Remove markdown headings (###)
+    text = re.sub(r'^#{1,6}\s*', '', text, flags=re.MULTILINE)
+    # Convert **bold** into clean Telegram <b>bold</b>
+    text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
+    # Remove single stray asterisks
+    text = text.replace('*', '')
+    return text
+
 def analyze_market(news_text, fii_dii_text):
-    today = datetime.now().strftime("%d %B %Y, %I:%M %p")
+    today = datetime.now().strftime("%d %b %Y | %I:%M %p")
     active_model = get_best_groq_model()
-    print(f"Using Groq model: {active_model}")
 
     prompt = f"""
     Tusi ik institutional-grade Indian Stock Market Pro Trader te Research Desk ho.
@@ -84,15 +96,38 @@ def analyze_market(news_text, fii_dii_text):
     --- LIVE NEWS & CORPORATE UPDATES ---
     {news_text}
 
-    Is saare data da gehra analysis karke simple Punjabi (Roman letters) vich ik crisp Telegram report banao:
+    Is data da gehra analysis karke simple Punjabi (Roman letters) vich Telegram mobile screen layi ik bahut hi sohni te saaf report banao.
 
-    1. GLOBAL & MARKET MOOD: Global cues te FII/DII buying-selling da Nifty/BankNifty te ki asar hovega?
-    2. BIG CONTRACTS / DEALS / NEWS CATALYSTS: Kehdiyan companies nu nava order, contract, merger, ya vaddi khabar mili hai?
-    3. FII / DII & SMART MONEY FOCUS: Institutional buying/selling kis sector ya stock vich dikh rahi hai?
-    4. INTRADAY RADAR (Momentum Stocks): Ajj de session layi 3-5 high-momentum stocks te ohna da catalyst.
-    5. LONG-TERM WATCHLIST: Fundamental news te contracts de adhaar te lambe samay layi 2-3 strong stocks.
+    STRICT FORMATTING RULES:
+    - Koyi vi Markdown table (| --- |) ya ### bilkul na use karo (mobile screen te table kharab dikhdi hai).
+    - Har stock layi clean vertical card/bullet format use karo.
+    - Sirf **bold** use karo mukh shabdan layi.
 
-    Sirf concrete facts te data te adharit bullet points vich likho.
+    Bilkul is structure vich likho:
+
+    📊 **PRO TRADER AI DESK**
+    🗓 {today}
+    ━━━━━━━━━━━━━━━━━━━━
+
+    🌍 **1. GLOBAL & MARKET MOOD**
+    • (2-3 crisp bullets: Global cues, Nifty & BankNifty outlook)
+
+    📰 **2. BIG CONTRACTS, DEALS & NEWS**
+    • **COMPANY NAME:** Order/News di detail te impact.
+
+    🏦 **3. FII / DII & SMART MONEY FLOW**
+    • (Institutional buying/selling trend te focus sectors)
+
+    ⚡ **4. INTRADAY MOMENTUM RADAR**
+    🔹 **STOCK NAME**
+       └ Catalyst: (Khabar/Reason)
+       └ Move: (Expected intraday direction/level)
+
+    💎 **5. LONG-TERM WATCHLIST**
+    🔸 **STOCK NAME** — (Fundamental & contract-based reason)
+
+    ━━━━━━━━━━━━━━━━━━━━
+    ⚠️ _Educational & Research Purpose Only_
     """
     chat_completion = client.chat.completions.create(
         messages=[{"role": "user", "content": prompt}],
@@ -103,12 +138,21 @@ def analyze_market(news_text, fii_dii_text):
 
 def send_telegram(text):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
-    for i in range(0, len(text), 4000):
-        requests.post(url, json={"chat_id": CHAT_ID, "text": text[i:i+4000]})
+    formatted = clean_for_telegram_html(text)
+    for i in range(0, len(formatted), 3800):
+        res = requests.post(url, json={
+            "chat_id": CHAT_ID,
+            "text": formatted[i:i+3800],
+            "parse_mode": "HTML"
+        })
+        # Fallback to plain text if any tag splits across chunks
+        if res.status_code != 200:
+            plain = re.sub(r'<[^>]+>', '', formatted[i:i+3800])
+            requests.post(url, json={"chat_id": CHAT_ID, "text": plain})
 
 if __name__ == "__main__":
     news = fetch_latest_news()
     fii_dii = fetch_nse_fii_dii()
     report = analyze_market(news, fii_dii)
     send_telegram(report)
-    print("Report sent successfully!")
+    print("Clean formatted report sent successfully!")
