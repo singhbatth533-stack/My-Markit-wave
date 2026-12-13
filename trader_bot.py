@@ -4,10 +4,10 @@ import feedparser
 from datetime import datetime
 from groq import Groq
 
-# 1. API Keys (GitHub Secrets ton aungiyaan)
-GROQ_API_KEY = os.environ.get("GROQ_API_KEY")
-TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN")
-CHAT_ID = os.environ.get("CHAT_ID")
+# 1. API Keys
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "").strip()
+TELEGRAM_TOKEN = os.environ.get("TELEGRAM_TOKEN", "").strip()
+CHAT_ID = os.environ.get("CHAT_ID", "").strip()
 
 client = Groq(api_key=GROQ_API_KEY)
 
@@ -19,6 +19,25 @@ RSS_FEEDS = {
     "Mint Markets": "https://www.livemint.com/rss/markets",
     "Global Markets": "https://feeds.marketwatch.com/marketwatch/topstories/"
 }
+
+def get_best_groq_model():
+    try:
+        models = [m.id for m in client.models.list().data]
+        preferred = [
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-120b",
+            "qwen/qwen3-32b",
+            "llama-3.1-8b-instant"
+        ]
+        for p in preferred:
+            if p in models:
+                return p
+        for m in models:
+            if "whisper" not in m and "guard" not in m and "tts" not in m:
+                return m
+    except Exception:
+        pass
+    return "llama-3.1-8b-instant"
 
 def fetch_latest_news():
     collected = []
@@ -52,6 +71,9 @@ def fetch_nse_fii_dii():
 
 def analyze_market(news_text, fii_dii_text):
     today = datetime.now().strftime("%d %B %Y, %I:%M %p")
+    active_model = get_best_groq_model()
+    print(f"Using Groq model: {active_model}")
+
     prompt = f"""
     Tusi ik institutional-grade Indian Stock Market Pro Trader te Research Desk ho.
     Date/Time: {today}
@@ -74,7 +96,7 @@ def analyze_market(news_text, fii_dii_text):
     """
     chat_completion = client.chat.completions.create(
         messages=[{"role": "user", "content": prompt}],
-        model="llama-3.3-70b-versatile",
+        model=active_model,
         temperature=0.3
     )
     return chat_completion.choices[0].message.content
@@ -90,4 +112,3 @@ if __name__ == "__main__":
     report = analyze_market(news, fii_dii)
     send_telegram(report)
     print("Report sent successfully!")
-    
