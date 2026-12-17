@@ -5,7 +5,7 @@ import requests
 import feedparser
 import yfinance as yf
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from groq import Groq
 
 # 1. API Keys
@@ -24,7 +24,7 @@ RSS_FEEDS = {
     "Global Media": "https://feeds.marketwatch.com/marketwatch/topstories/"
 }
 
-# Top High-Liquidity NSE F&O Stocks for Live 15-Min Intraday Scan
+# Top High-Liquidity NSE F&O Stocks
 FNO_WATCHLIST = [
     "RELIANCE.NS", "HDFCBANK.NS", "ICICIBANK.NS", "SBIN.NS", "INFY.NS",
     "TCS.NS", "TATAMOTORS.NS", "BAJFINANCE.NS", "LT.NS", "HAL.NS",
@@ -32,14 +32,14 @@ FNO_WATCHLIST = [
     "SUNPHARMA.NS", "NTPC.NS", "POWERGRID.NS", "DLF.NS", "INDIGO.NS"
 ]
 
+def get_ist_time():
+    ist = timezone(timedelta(hours=5, minutes=30))
+    return datetime.now(ist).strftime("%d %b %Y | %I:%M %p IST")
+
 def get_best_groq_model():
     try:
         models = [m.id for m in client.models.list().data]
-        preferred = [
-            "openai/gpt-oss-120b",
-            "qwen/qwen3.8-27b",
-            "openai/gpt-oss-20b"
-        ]
+        preferred = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
         for p in preferred:
             if p in models:
                 return p
@@ -61,8 +61,7 @@ def fetch_global_commodities_macros():
         "DOLLAR INDEX (DXY)": "DX-Y.NYB",
         "US 10Y YIELD": "^TNX",
         "USD/INR": "INR=X",
-        "NASDAQ (US)": "^IXIC",
-        "NIKKEI (ASIA)": "^N225"
+        "NASDAQ (US)": "^IXIC"
     }
     lines = []
     for name, sym in tickers.items():
@@ -79,19 +78,19 @@ def fetch_global_commodities_macros():
 
 def fetch_social_media_sentiment():
     subreddits = ["IndianStockMarket", "DalalStreetTalks"]
-    headers = {"User-Agent": "Mozilla/5.0 (QuantResearchBot/3.0)"}
+    headers = {"User-Agent": "Mozilla/5.0 (QuantResearchBot/3.1)"}
     posts = []
     for sub in subreddits:
         try:
-            r = requests.get(f"https://www.reddit.com/r/{sub}/hot.json?limit=6", headers=headers, timeout=8)
+            r = requests.get(f"https://www.reddit.com/r/{sub}/hot.json?limit=5", headers=headers, timeout=8)
             if r.status_code == 200:
                 for item in r.json().get("data", {}).get("children", []):
                     d = item.get("data", {})
                     if not d.get("stickied"):
-                        posts.append(f"[r/{sub} | Upvotes:{d.get('ups',0)}] {d.get('title','')}")
+                        posts.append(f"[r/{sub}] {d.get('title','')}")
         except Exception:
             pass
-    return "\n".join(posts[:8]) if posts else "Social media feed quiet / rate-limited."
+    return "\n".join(posts[:6]) if posts else "Normal social chatter."
 
 def fetch_nse_option_chain_and_fiidii():
     headers = {
@@ -103,8 +102,6 @@ def fetch_nse_option_chain_and_fiidii():
     try:
         s = requests.Session()
         s.get("https://www.nseindia.com", headers=headers, timeout=8)
-
-        # Option Chain
         r_opt = s.get("https://www.nseindia.com/api/option-chain-indices?symbol=NIFTY", headers=headers, timeout=8)
         if r_opt.status_code == 200:
             data = r_opt.json()["records"]
@@ -116,15 +113,14 @@ def fetch_nse_option_chain_and_fiidii():
             pcr = round(tot_pe / tot_ce, 2) if tot_ce > 0 else 0
             max_ce = max(rows, key=lambda x: x.get("CE", {}).get("openInterest", 0)).get("strikePrice")
             max_pe = max(rows, key=lambda x: x.get("PE", {}).get("openInterest", 0)).get("strikePrice")
-            out.append(f"NIFTY OPTION CHAIN ({expiry}): Spot={spot} | PCR={pcr} | Resistance(Max CE OI)={max_ce} | Support(Max PE OI)={max_pe}")
+            out.append(f"NIFTY ({expiry}): Spot={spot} | PCR={pcr} | Ceiling(Resistance)={max_ce} | Floor(Support)={max_pe}")
 
-        # FII/DII
         r_fii = s.get("https://www.nseindia.com/api/fiidiiTradeReact", headers=headers, timeout=8)
         if r_fii.status_code == 200:
-            out.append(f"NSE FII/DII: {str(r_fii.json())[:400]}")
+            out.append(f"NSE FII/DII: {str(r_fii.json())[:350]}")
     except Exception:
         pass
-    return "\n".join(out) if out else "NSE Live Option Chain / FII-DII delayed (off-market hours)."
+    return "\n".join(out) if out else "NSE Live Option Chain delayed."
 
 def calculate_rsi(series, period=14):
     delta = series.diff()
@@ -134,10 +130,6 @@ def calculate_rsi(series, period=14):
     return 100 - (100 / (1 + rs))
 
 def run_strict_15m_intraday_scanner():
-    """
-    Calculates EXACT Entry, Stop-Loss, Target 1 & Target 2 using 15-min VWAP, RSI, RVOL & ATR.
-    Zero AI guessing!
-    """
     qualified = []
     for sym in FNO_WATCHLIST:
         try:
@@ -150,15 +142,12 @@ def run_strict_15m_intraday_scanner():
             low = df["Low"].iloc[:, 0] if isinstance(df["Low"], pd.DataFrame) else df["Low"]
             vol = df["Volume"].iloc[:, 0] if isinstance(df["Volume"], pd.DataFrame) else df["Volume"]
 
-            # Live Intraday VWAP (last trading day)
             last_date = df.index[-1].date()
             today_mask = df.index.date == last_date
             tp = (high + low + close) / 3
-            today_tp = tp[today_mask]
-            today_vol = vol[today_mask]
+            today_tp, today_vol = tp[today_mask], vol[today_mask]
             vwap = float((today_tp * today_vol).sum() / today_vol.sum()) if today_vol.sum() > 0 else float(close.iloc[-1])
 
-            # Previous Day High / Low (PDH / PDL)
             prev_mask = df.index.date < last_date
             pdh = float(high[prev_mask].iloc[-25:].max()) if prev_mask.any() else float(high.max())
             pdl = float(low[prev_mask].iloc[-25:].min()) if prev_mask.any() else float(low.min())
@@ -168,48 +157,42 @@ def run_strict_15m_intraday_scanner():
             rsi = float(calculate_rsi(close).iloc[-1])
             atr = float((high - low).iloc[-14:].mean())
             avg_vol = float(vol.iloc[-12:-2].mean())
-            rvol = float(vol.iloc[-2]) / avg_vol if avg_vol > 0 else 1.0  # Last completed 15m candle
+            rvol = float(vol.iloc[-2]) / avg_vol if avg_vol > 0 else 1.0
 
             name = sym.replace(".NS", "")
-            score = 0
-            side = None
+            score, side = 0, None
 
-            # STRICT BULLISH CONFLUENCE (Andrew Aziz VWAP + Minervini Momentum)
             if ltp > vwap and ltp > ema20 and 54 <= rsi <= 72:
-                side = "BUY (CE)"
+                side = "BUY (UP / CE)"
                 score = 60
                 if rvol >= 1.3: score += 20
                 if ltp > pdh: score += 20
                 entry = round(ltp, 1)
                 sl = round(max(vwap - (0.3 * atr), ltp - (1.2 * atr)), 1)
                 risk = max(entry - sl, 0.5)
-                t1 = round(entry + (1.5 * risk), 1)
-                t2 = round(entry + (2.5 * risk), 1)
+                t1, t2 = round(entry + (1.5 * risk), 1), round(entry + (2.5 * risk), 1)
 
-            # STRICT BEARISH CONFLUENCE
             elif ltp < vwap and ltp < ema20 and 28 <= rsi <= 46:
-                side = "SELL (PE)"
+                side = "SELL (DOWN / PE)"
                 score = 60
                 if rvol >= 1.3: score += 20
                 if ltp < pdl: score += 20
                 entry = round(ltp, 1)
                 sl = round(min(vwap + (0.3 * atr), ltp + (1.2 * atr)), 1)
                 risk = max(sl - entry, 0.5)
-                t1 = round(entry - (1.5 * risk), 1)
-                t2 = round(entry - (2.5 * risk), 1)
+                t1, t2 = round(entry - (1.5 * risk), 1), round(entry - (2.5 * risk), 1)
 
             if side and score >= 80:
                 qualified.append((score, (
-                    f"{name} | {side} | QuantScore: {score}/100 | LTP: ₹{ltp:.1f} | VWAP: ₹{vwap:.1f} | "
-                    f"15m RSI: {rsi:.1f} | RVOL: {rvol:.2f}x | EXACT Entry: ₹{entry} | SL: ₹{sl} | T1: ₹{t1} | T2: ₹{t2}"
+                    f"{name} | {side} | Score: {score}/100 | Entry: ₹{entry} | SL: ₹{sl} | T1: ₹{t1} | T2: ₹{t2} | RVOL: {rvol:.1f}x"
                 )))
         except Exception:
             continue
 
     qualified.sort(key=lambda x: x[0], reverse=True)
     if not qualified:
-        return "NO STOCK PASSED STRICT 80+ QUANT FILTER — MARKET IS CHOPPY / NO TRADE ZONE. PROTECT CAPITAL."
-    return "\n".join([x[1] for x in qualified[:5]])
+        return "NO TRADE ZONE — Aaj koi stock strong signal nahi de reha. Capital bachao!"
+    return "\n".join([x[1] for x in qualified[:3]])  # Top 3 cleanest setups only
 
 def fetch_latest_news():
     collected = []
@@ -228,64 +211,56 @@ def clean_for_telegram_html(text):
     text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
     return text.replace('*', '')
 
-def generate_omni_prediction(macros, social, nse_data, quant_setups, news):
-    today = datetime.now().strftime("%d %b %Y | %I:%M %p IST")
+def generate_easy_pro_guide(macros, social, nse_data, quant_setups, news):
+    today = get_ist_time()
     model = get_best_groq_model()
 
     prompt = f"""
-    Tusi duniya de sab ton elite Institutional Quant & Multi-Asset Trading Brain ho.
-    Tuhade dimag vich duniya diyan best trading books da nichod hai:
-    - Mark Minervini (Trend & Strict Risk Management)
-    - Andrew Aziz (Intraday 15m VWAP + Volume + PDH/PDL Breakouts)
-    - Jesse Livermore (Tape Reading, Pivots & Avoiding Choppy Markets)
-    - Institutional Macro Desk (Gold, Silver, Crude Oil, DXY, US 10Y Yield, India VIX correlations)
+    Tusi ik Expert Indian Stock Market Mentor ho jo complex institutional data nu aam bande (layman) layi bilkul aasan, saaf te professional Guide vich badal dinda hai.
 
     Date/Time: {today}
 
-    === 1. GLOBAL COMMODITIES, BONDS, CURRENCIES & VIX ===
-    {macros}
+    === RAW DATA (ANALYZE THIS INTERNALLY, DO NOT DUMP JARGON) ===
+    MACROS: {macros}
+    NSE OPTIONS & FII/DII: {nse_data}
+    VERIFIED 15-MIN TRADES: {quant_setups}
+    SOCIAL & NEWS: {social} | {news}
 
-    === 2. LIVE NSE OPTION CHAIN & FII/DII ===
-    {nse_data}
+    STRICT RULES:
+    1. BILKUL AASAN BHASHA (Simple Roman Punjabi / Hinglish): "Risk-off, US 10Y Yield, DXY, OI cluster, PCR" varge mushkil shabdan nu sidha samjha ke likho (jiven: "Gold vadh reha hai matlab log share market ton dar ke safe jagah paisa la rahe ne").
+    2. CHHOTA TE SAAF (Short & Scannable): Poori report 15 second vich padhi ja sake. Lambe paragraphs bilkul nahi!
+    3. EXACT NUMBERS: Trade cards vich Entry, SL, T1, T2 bilkul ohi rakho jo VERIFIED 15-MIN TRADES vich ne. Apne kolo koi number na badlo.
+    4. Maximum sirf Top 3 best trades hi dikhao (ya je No Trade Zone hai taan saaf likho "Aaj Trade Nahi Lena").
+    5. Koyi Markdown table (| --- |) ya ### nahi. Sirf **bold** use karo.
 
-    === 3. STRICT 15-MIN QUANT SCANNER (EXACT PYTHON LEVELS) ===
-    {quant_setups}
+    EXACT OUTPUT FORMAT:
 
-    === 4. SOCIAL MEDIA CROWD SENTIMENT (REDDIT INDIA) ===
-    {social}
-
-    === 5. NEWSPAPERS & CORPORATE HEADLINES ===
-    {news}
-
-    CRITICAL ACCURACY RULES:
-    1. NEVER invent or change Entry, SL, T1, or T2 numbers! Use ONLY the EXACT Python-calculated numbers from Section 3.
-    2. If Section 3 says "NO TRADE ZONE", strictly advise the user to NOT take forced intraday trades today.
-    3. Cross-check Gold/Silver/Crude/DXY/US 10Y Yield to predict pre-market & intraday sector flow (e.g., Crude down = Paints/Aviation up; DXY up = IT up / FII selling risk; Gold/Silver surge = Risk-off/Safe haven).
-    4. Spot retail FOMO traps from Social Media data.
-    5. NO Markdown tables (| --- |) or ### headers. Write in crisp, high-impact Roman Punjabi/Hindi.
-
-    Output Format:
-
-    🧠 **APEX OMNI-BRAIN QUANT DESK**
+    📊 **PRO TRADER EASY GUIDE**
     🗓 {today}
     ━━━━━━━━━━━━━━━━━━━━
 
-    🌍 **1. GLOBAL MACRO, GOLD/SILVER/OIL & VIX**
-    • (Gold, Silver, Crude, DXY, US 10Y Yield te VIX da Indian market te exact impact)
+    🚦 **AAJ DA MARKET MOOD:** (🟢 TEZI / 🔴 MANDI / 🟡 SIDEWAYS)
+    • (Sirf 2 aasan lines vich dasso: Global market, Gold/Oil te bade players da mood ki hai te ajj bazaar upar jaavega ya thalle)
 
-    🎯 **2. NIFTY / BANKNIFTY OPTIONS PRE-PREDICTION**
-    • **Bias & Trap Alert:** (PCR, Max OI Support/Resistance te Option Buyer vs Seller verdict)
+    🎯 **NIFTY & BANKNIFTY (SIMPLE PLAN)**
+    • **Nifty:** Support (Thalle rok) ₹... | Resistance (Upar rok) ₹...
+      └ _Plan:_ (1 line vich: CE ya PE kadon laina hai, ya wait karna hai)
+    • **BankNifty:** (1 line vich simple direction)
 
-    ⚡ **3. VERIFIED 15-MIN QUANT TRADES (ZERO GUESSWORK)**
-    (Sirf Section 3 de verified stocks exact Entry/SL/T1/T2 naal likho; je No Trade Zone hai taan saaf likho)
+    ⚡ **TOP VERIFIED TRADES (AAJ DE MAUKE)**
+    (Har stock layi eh clean card banao — sirf Top 3:)
+    🔴/🟢 **STOCK NAME — BUY (CE) / SELL (PE)**
+    • **Entry:** ₹... | **Stop-Loss:** ₹...
+    • **Target 1:** ₹... | **Target 2:** ₹...
+    • **Kyon:** (1 aasan line vich simple reason)
 
-    📱 **4. MEDIA & SOCIAL CROWD RADAR**
-    • (Newspapers + Reddit crowd hype vs institutional smart money)
+    ⚠️ **AAJ KITHHE FASNA NAHI (TRAP ALERT)**
+    • (1-2 chhotiyan lines vich: Kehdi khabar ja sector ton ajj door rehna hai)
 
-    🛡️ **5. MASTER TRADER RULE OF THE DAY**
-    • (Minervini/Livermore style 1-line risk discipline rule)
+    💡 **AAJ DA GOLDEN RULE**
+    • (1 chhoti simple line: Risk management ya sabar da niyam)
     ━━━━━━━━━━━━━━━━━━━━
-    ⚠️ _Quant Research & Educational Blueprint Only_
+    _Simple Pro Quant Guide | Educational Only_
     """
     res = client.chat.completions.create(
         messages=[{"role": "user", "content": prompt}],
@@ -313,6 +288,6 @@ if __name__ == "__main__":
     nse_data = fetch_nse_option_chain_and_fiidii()
     quant_setups = run_strict_15m_intraday_scanner()
     news = fetch_latest_news()
-    report = generate_omni_prediction(macros, social, nse_data, quant_setups, news)
+    report = generate_easy_pro_guide(macros, social, nse_data, quant_setups, news)
     send_telegram(report)
-    print("Apex Omni-Brain Report sent successfully!")
+    print("Easy Pro Guide sent successfully!")
