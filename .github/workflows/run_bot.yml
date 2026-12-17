@@ -1,9 +1,8 @@
 name: Pro Trader AI Auto-Run
 on:
   schedule:
-    - cron: '0 3 * * 1-5'    # 8:30 AM IST (Mon-Fri Pre-Market)
-    - cron: '0 7 * * 1-5'    # 12:30 PM IST (Mid-Market News)
-    - cron: '0 14 * * 1-5'   # 7:30 PM IST (FII/DII & Closing Report)
+    - cron: '0 4,6,8,10 * * 1-5'   # 9:30 AM, 11:30 AM, 1:30 PM, 3:30 PM IST (Har 2 Ghante)
+    - cron: '0 14 * * 1-5'         # 7:30 PM IST (FII/DII & Final Closing Report)
   workflow_dispatch:
 
 jobs:
@@ -20,4 +19,3 @@ jobs:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
         run: python trader_bot.py
-        
